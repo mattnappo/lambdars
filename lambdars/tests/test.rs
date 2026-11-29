@@ -77,3 +77,37 @@ fn test_not() {
     // NOT(FALSE) --> TRUE, and (TRUE a b) --> a
     assert_eq!(not_false, a);
 }
+
+#[test]
+fn test_and() {
+    let a = 1;
+    let b = 2;
+    let and_false_true = lambda! {
+        @input(a, b)
+        (Lp. Lq. p q p) (Lx. Ly. y) (Lx. Ly. x) a b
+    };
+    assert_eq!(and_false_true, b);
+
+    let and_true_false = lambda! {
+        @input(a, b)
+        (Lp. Lq. p q p) (Lx. Ly. x) (Lx. Ly. y) a b
+    };
+    assert_eq!(and_true_false, b);
+
+    let and_true_true = lambda! {
+        @input(a, b)
+        (Lp. Lq. p q p) (Lx. Ly. x) (Lx. Ly. x) a b
+    };
+    assert_eq!(and_true_true, a);
+}
+
+#[test]
+fn test_church_exp() {
+    let f = "f";
+    let x = "x";
+    let two_to_two = lambda! {
+        @input(f, x)
+        (Lg. Ly. g (g y)) (Lh. Lz. h (h z)) f x
+    };
+    assert_eq!(two_to_two, ("f", ("f", ("f", ("f", "x")))));
+}
