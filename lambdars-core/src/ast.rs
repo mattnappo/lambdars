@@ -71,48 +71,84 @@ impl Expr {
 
     /// Reduce a lambda expression.
     pub fn eval(&self) -> Expr {
-        self.canonicalize().eval_inner()
+        let mut next_id = 0;
+        self.canonicalize_inner(&HashMap::new(), &mut next_id)
+            .eval_inner(&mut next_id)
     }
 }
 
 impl Expr {
-    fn sub(&self, var: &Var, e: Expr) -> Expr {
+    fn freshen(&self, rename: &HashMap<u32, u32>, next_id: &mut u32) -> Expr {
         use Expr::*;
         match self {
-            ev @ Variable(v) => {
-                match (var.ident, v.ident) {
-                    // (Some(i), Some(j)) if i == j && var.name == v.name => e.clone(),
-                    (Some(i), Some(j)) if i == j => e.clone(),
-                    _ => ev.clone(),
-                }
+            Variable(v) => {
+                let new_v = v
+                    .ident
+                    .and_then(|id| rename.get(&id))
+                    .map(|&new_id| v.with_ident(new_id))
+                    .unwrap_or_else(|| v.clone());
+                Variable(new_v)
             }
-            Abstraction(v, f) => Abstraction(v.clone(), Box::new(f.sub(var, e.clone()))),
+            Abstraction(v, body) => {
+                *next_id += 1;
+                let new_id = *next_id;
+                let mut new_rename = rename.clone();
+                if let Some(old_id) = v.ident {
+                    new_rename.insert(old_id, new_id);
+                }
+                Abstraction(
+                    v.with_ident(new_id),
+                    Box::new(body.freshen(&new_rename, next_id)),
+                )
+            }
             Application(e1, e2) => Application(
-                Box::new(e1.sub(var, e.clone())),
-                Box::new(e2.sub(var, e.clone())),
+                Box::new(e1.freshen(rename, next_id)),
+                Box::new(e2.freshen(rename, next_id)),
             ),
         }
     }
 
-    fn canonicalize_inner(&self, scope: &Scope, d: u32) -> Expr {
+    fn sub(&self, var: &Var, e: &Expr, next_id: &mut u32) -> Expr {
+        use Expr::*;
+        match self {
+            ev @ Variable(v) => match (var.ident, v.ident) {
+                (Some(i), Some(j)) if i == j => e.freshen(&HashMap::new(), next_id),
+                _ => ev.clone(),
+            },
+            Abstraction(v, f) => {
+                if var.ident.is_some() && var.ident == v.ident {
+                    Abstraction(v.clone(), f.clone())
+                } else {
+                    Abstraction(v.clone(), Box::new(f.sub(var, e, next_id)))
+                }
+            }
+            Application(e1, e2) => Application(
+                Box::new(e1.sub(var, e, next_id)),
+                Box::new(e2.sub(var, e, next_id)),
+            ),
+        }
+    }
+
+    fn canonicalize_inner(&self, scope: &Scope, next_id: &mut u32) -> Expr {
         use Expr::*;
         match self {
             Abstraction(v, e) => {
-                // Enter a deeper scope
+                *next_id += 1;
+                let id = *next_id;
                 let mut new_scope = scope.clone();
-                new_scope.insert(v.clone(), d + 1);
+                new_scope.insert(v.clone(), id);
 
-                let ec = e.canonicalize_inner(&new_scope, d + 1);
-                Abstraction(v.with_ident(d + 1), Box::new(ec))
+                let ec = e.canonicalize_inner(&new_scope, next_id);
+                Abstraction(v.with_ident(id), Box::new(ec))
             }
             Application(e1, e2) => {
-                let e1c = e1.canonicalize_inner(scope, d);
-                let e2c = e2.canonicalize_inner(scope, d);
+                let e1c = e1.canonicalize_inner(scope, next_id);
+                let e2c = e2.canonicalize_inner(scope, next_id);
                 Application(Box::new(e1c), Box::new(e2c))
             }
             Variable(var) => {
                 let lookup = scope
-                    .get(&var)
+                    .get(var)
                     .map(|t| var.with_ident(*t))
                     .unwrap_or_else(|| var.clone());
                 Variable(lookup)
@@ -121,20 +157,23 @@ impl Expr {
     }
 
     /// Canonicalize bound variables to avoid binding issues.
+    #[cfg(test)]
     fn canonicalize(&self) -> Expr {
-        self.canonicalize_inner(&HashMap::new(), 0)
+        let mut next_id = 0;
+        self.canonicalize_inner(&HashMap::new(), &mut next_id)
     }
 
     /// Evaluate an expression by performing beta-reduction and alpha-renaming
     /// when necessary.
-    fn eval_inner(&self) -> Expr {
+    fn eval_inner(&self, next_id: &mut u32) -> Expr {
         use Expr::*;
         match self.clone() {
             Application(e1, e2) => {
-                let (e1, e2) = (Box::new(e1.eval_inner()), Box::new(e2.eval_inner()));
-                match *e1.clone() {
-                    Abstraction(var, e) => e.sub(&var, *e2.clone()).eval_inner(),
-                    _ => Application(e1, e2),
+                let e1 = e1.eval_inner(next_id);
+                let e2 = e2.eval_inner(next_id);
+                match e1 {
+                    Abstraction(var, e) => e.sub(&var, &e2, next_id).eval_inner(next_id),
+                    _ => Application(Box::new(e1), Box::new(e2)),
                 }
             }
             other => other,
